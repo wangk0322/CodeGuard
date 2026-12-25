@@ -1,0 +1,4 @@
+interface:
+  display_name: "CodeGuard 代码回归审查"
+  short_description: "只读追踪 Git 变更对原有业务、调用方和前后端接口的影响"
+  default_prompt: "使用 $codeguard-review 审查最近的 Git 提交，指出可能受影响的功能、代码证据和复验步骤。"
