@@ -8,6 +8,8 @@
 
 **[下载 Windows 版 / Download for Windows x64 (v1.4 · ZIP)](https://github.com/wangk0322/CodeGuard/releases/download/v1.4/CodeGuard-1.4-Windows-x64-EXE.zip)** · [发布说明 / Release notes](https://github.com/wangk0322/CodeGuard/releases/tag/v1.4)
 
+**源码 / Source: v1.5** · [从源码启动](#从源码启动) · [Run from source](#run-from-source)
+
 ## 简体中文
 
 后端把返回字段 `userName` 改成了 `name`，前端列表还在调用 `row.userName.trim()`。这次提交只改了 Java 文件，却可能让 Vue 页面在加载时出错。
@@ -23,6 +25,7 @@ CodeGuard 定时检查远程分支，把新增代码差异和相关调用片段�
 - **可选工具和模型**　通过本机 CLI 调用 Codex、Cursor 或 Antigravity。可填写重点关注的功能，审查规则见 [Skill](skills/codeguard-review/SKILL.md) 和 [自动审查提示词](skills/codeguard-review/automatic.txt)。
 - **后台运行**　支持系统托盘、桌面通知、登录 Windows 后启动、进度计时和取消检测。通过独立 Git 副本获取变更，不切换开发分支，也不修改工作区。
 - **可追溯的报告**　按高、中、低风险列出代码位置、触发条件、判断依据、修复建议和复验步骤。历史报告可导出为 Markdown。
+- **按提交人查看（v1.5）**　点击审查记录的「提交人」列，查看每个人的提交说明和文件变更。风险详情会标明命中的改动行或仅涉及同一文件的候选提交。Git 记录只能说明谁修改了代码，不能单独证明问题原因。
 
 ### 安装与启动
 
@@ -58,7 +61,7 @@ python -B .\CodeGuard.pyw
 
 1. 先在本机克隆要监控的项目，确保 Git 可以通过 SSH 或凭据管理器访问 `origin`。请勿把密码或令牌写进远程地址。
 2. 打开 **仓库与规则**，选择前端、后端或两者的本地 Git 目录。程序会读取当前分支，请改成希望监控的远程分支名，例如 `main` 或 `develop`，无需填写 `origin/`。
-3. 设置轮询间隔（默认 5 分钟，可选 1–1440 分钟）。仅在勾选 **跳过纯本人提交** 时需要本人 Git 邮箱。如果一批提交中同时有其他作者，仍会审查整批变更。
+3. 设置轮询间隔（v1.5 默认 15 分钟，v1.4 默认 5 分钟，可选 1–1440 分钟）。仅在勾选 **跳过纯本人提交** 时需要本人 Git 邮箱。如果一批提交中同时有其他作者，仍会审查整批变更。
 4. 选择审查工具和模型。点击 **检查本机环境** 验证 Git、CLI 和登录状态。可选的 **试运行** 会发送虚构的字段改名示例，消耗一次 AI 调用额度，不读取你的项目。
 5. 在 **重点关注的功能和规则** 中填写业务关注点，然后点击 **保存设置**。例如，`检查用户列表和详情页是否仍能正常展示姓名，特别关注字段改名和空值处理。`
 
@@ -84,7 +87,8 @@ python -B .\CodeGuard.pyw
 
 - **发送范围**　有符合条件的源码差异时，程序向所选 CLI 提交审查指令、关注规则、版本标识、变更路径清单、差异和抽取的关联片段。大变更可能分批调用，消耗多次额度。
 - **脱敏限制**　程序会排除部分敏感文件内容，并遮盖部分常见凭据。被排除的文件名仍可能出现在清单中。关注规则、个人信息和业务数据也可能包含敏感内容。审查私有代码前，请确认有权将材料交给所选服务。
-- **本地存储**　`%LOCALAPPDATA%\CodeGuard` 下的 `config.json` 保存设置，`mirrors/` 保存 Git 副本和进度，`reports/` 保存 JSON 报告。请勿公开此目录。分享 Markdown 前，请检查作者、分支、路径和代码证据。
+- **本地存储**　v1.5 使用程序同级的 `data/`，请放在可写目录。首次启动时，若该目录不存在或为空，会从 v1.4 的 `%LOCALAPPDATA%\CodeGuard` 复制数据并保留原件。切换程序目录前请先退出，再将整个 `data/` 一起迁移到新目录，避免覆盖已有数据。
+- **请勿上传或分享 `data/`**　其中有个人设置 `config.json`、仓库副本和进度 `mirrors/`、审查报告 `reports/` 以及默认导出目录 `exports/`。分享 Markdown 前，请检查作者、分支、路径和代码证据。
 - **审查边界**　CodeGuard 只做静态分析，关联代码为抽样片段。它不会编译或运行被审查的项目。“未发现”仅表示在已提供的材料中未发现风险，仍需运行测试并人工复核。
 
 ### 常见问题
@@ -116,6 +120,7 @@ The desktop interface and review reports are in Chinese. The instructions below 
 - **Choice of provider and model.** Use Codex, Cursor, or Antigravity through its local CLI. Customize the review focus and inspect the [review skill](skills/codeguard-review/SKILL.md) and [automated review instructions](skills/codeguard-review/automatic.txt).
 - **Background monitoring.** Use the system tray, desktop notifications, optional startup at sign-in, elapsed time, and cancellation. CodeGuard fetches into separate Git mirrors and leaves your working tree and checked-out branch untouched.
 - **Markdown reports.** Each finding includes severity, location, trigger, evidence, a suggested fix, and verification steps. You can also export past reports.
+- **Review by author (v1.5).** Click **提交人** in the history table to see each author's commits and changed files. Findings distinguish line matches from possible matches in the same file. Git history alone cannot establish the cause of a regression.
 
 ### Installation
 
@@ -151,7 +156,7 @@ Alternatively, double-click `启动代码监控.cmd` if `pythonw.exe` is on your
 
 1. Clone the project you want to monitor. Make sure Git can access `origin` through SSH or a credential manager. Keep passwords and tokens out of the remote URL.
 2. Open **仓库与规则** (Repositories and rules). Select a local frontend repository, backend repository, or both. CodeGuard fills in the current branch. Change it to the remote branch you want to track, such as `main` or `develop`, without the `origin/` prefix.
-3. Set the polling interval from 1 to 1,440 minutes. The default is 5 minutes. Your Git email is required only for **跳过纯本人提交** (Skip changes authored only by me). A batch with other authors is reviewed in full.
+3. Set the polling interval from 1 to 1,440 minutes. The default is 15 minutes in v1.5 and 5 minutes in v1.4. Your Git email is required only for **跳过纯本人提交** (Skip changes authored only by me). A batch with other authors is reviewed in full.
 4. Choose your provider and model. Click **检查本机环境** (Check environment) to verify Git, the CLI, and sign-in. The optional **试运行** (Trial run) sends a fictional field rename and uses one AI call without reading your project.
 5. Enter optional instructions under **重点关注的功能和规则** (Review focus). For example, `Check whether the user list and detail page still display names after field renames or null values.` Click **保存设置** (Save settings).
 
@@ -177,7 +182,8 @@ To follow the field rename example, open **监控概览** (Monitoring overview).
 
 - **What is sent.** When eligible source changes exist, CodeGuard passes review instructions, your focus text, revision IDs, changed paths, diffs, and selected excerpts to the chosen CLI. Large changes may consume multiple AI calls.
 - **Redaction limits.** CodeGuard excludes the contents of some sensitive files and masks some common credential patterns. Excluded filenames may still appear in the path list. Focus text, personal information, and business data can remain visible. Confirm you have permission to share private code with the selected service.
-- **Local storage.** Under `%LOCALAPPDATA%\CodeGuard`, `config.json` holds settings, `mirrors/` contains Git mirrors and checkpoints, and `reports/` contains JSON reports. Keep this directory private. Check author names, branches, paths, and code evidence before sharing an export.
+- **Local storage.** Version 1.5 uses a writable `data/` folder next to the application. If it is missing or empty at startup, CodeGuard copies the v1.4 data from `%LOCALAPPDATA%\CodeGuard` and keeps the originals. When switching folders, exit first and bring `data/` with you. Avoid overwriting existing data.
+- **Keep `data/` private.** It contains settings in `config.json`, Git mirrors and checkpoints in `mirrors/`, reports in `reports/`, and exports in `exports/` by default. Check author names, branches, paths, and code evidence before sharing an export.
 - **Review limits.** CodeGuard performs static analysis on the supplied diff and sampled context. It does not build or run the monitored project. A clean report only covers the material reviewed. Run your tests and verify the affected behavior.
 
 ### Troubleshooting

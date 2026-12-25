@@ -1,4 +1,6 @@
 # CodeGuard 本地配置、仓库副本和审查报告
+/data/
+/.codeguard-import-*/
 config.json
 state.json
 mirrors/

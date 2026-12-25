@@ -9,6 +9,8 @@ import winreg
 
 user = c.WinDLL('user32', use_last_error=True)
 shell = c.WinDLL('shell32', use_last_error=True)
+shell.SetCurrentProcessExplicitAppUserModelID.argtypes = [w.LPCWSTR]
+shell.SetCurrentProcessExplicitAppUserModelID.restype = c.c_long
 common = c.WinDLL('comctl32', use_last_error=True)
 kernel = c.WinDLL('kernel32', use_last_error=True)
 LRESULT = c.c_ssize_t
@@ -131,7 +133,8 @@ class Tray:
     def __init__(self, root, restore):
         root.update_idletasks()
         hwnd = user.GetParent(root.winfo_id())
-        icon = user.SendMessageW(hwnd, 0x7F, 0, 0) if getattr(sys, 'frozen', False) else None
+        # WM_GETICON returns the small icon owned by Tk for both pythonw and EXE.
+        icon = user.SendMessageW(hwnd, 0x7F, 0, 0)
         self.icon = Icon(c.sizeof(Icon), hwnd, 1, 7, MSG, icon or user.LoadIconW(None, 32516),
                          'CodeGuard · 单击打开代码监控')
         self.root, self.restore = root, restore

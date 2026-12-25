@@ -76,9 +76,12 @@ def difference(repo, old, new):
     if len(paths) > 1200:
         raise ValueError('变更超过 1200 个文件，请按较小范围手动审查后重新建立基线。')
     stats = git(repo, *base, *flags, '--numstat', '--', *FILTERS, *OMIT)
-    if sum(int(n) for row in stats.splitlines() for n in row.split('\t')[:2] if n.isdecimal()) > 50000:
+    lines = sum(int(n) for row in stats.splitlines() for n in row.split('\t')[:2] if n.isdecimal())
+    if lines > 50000:
         raise ValueError('单仓变动超过 5 万行，未发送。请分段手动审查后重设基线。')
-    diff = git(repo, *base, *flags, '-U6', '--', *FILTERS, *OMIT, exact=True)
+    # Keep all edits, but use Git's standard three context lines for bulk changes.
+    diff = git(repo, *base, *flags, '-U3' if lines > 1200 else '-U6',
+               '--', *FILTERS, *OMIT, exact=True)
     if 'PRIVATE KEY-----' in diff:
         raise ValueError('变更中疑似包含私钥，本批未发送，请在本地检查并处理。')
     return redact(diff), paths
@@ -205,6 +208,7 @@ def references(repo, rev, words, changed, budget, modules, domains):
 
 
 MAX_DIFF = 115000
+MAX_BATCHES = 32
 
 
 def split_file(block):
@@ -251,46 +255,54 @@ def collect_batches(workspace, revisions):
     for info in revisions:
         patch, paths = difference(workspace / info['repo'], info['before'], info['after'])
         items.append(dict(**info, diff=patch, changed=paths))
-    # Prefer whole file diffs. Every batch sees the same pair of revisions
-    # and changed paths, including the other side of a cross-repository contract.
+    # The complete path list is kept locally for reports and reference filtering.
     def empty():
         return [dict(item, diff='') for item in items]
 
     batches = [empty()]
-    used = 0
+    used = [0]
     for index, item in enumerate(items):
         for block in re.split(r'(?=^diff --git )', item['diff'], flags=re.M):
             if not block:
                 continue
-            large = len(json.dumps(block, ensure_ascii=False)) > MAX_DIFF
+            block_size = len(json.dumps(block, ensure_ascii=False))
+            large = block_size > MAX_DIFF
             for piece in split_file(block) if large else [block]:
-                size = len(json.dumps(piece, ensure_ascii=False))
-                if used + size > MAX_DIFF:
-                    if len(batches) >= 32:
-                        raise ValueError('变更超过 32 批，未发送。请分段手动审查。')
+                size = len(json.dumps(piece, ensure_ascii=False)) if large else block_size
+                # Backfill spare room with whole files. Keep segments in source order.
+                slot = len(used) - 1 if large else next(
+                    (i for i, n in enumerate(used) if n + size <= MAX_DIFF), len(used))
+                if slot == len(used) or used[slot] + size > MAX_DIFF:
+                    if len(batches) >= MAX_BATCHES:
+                        raise ValueError(f'变更超过 {MAX_BATCHES} 批，未发送。请分段手动审查。')
                     batches.append(empty())
-                    used = 0
+                    slot = len(used)
+                    used.append(0)
                 if large:
-                    batches[-1][index]['segmented'] = True
-                batches[-1][index]['diff'] += piece
-                used += size
+                    batches[slot][index]['segmented'] = True
+                batches[slot][index]['diff'] += piece
+                used[slot] += size
     return batches
 
 
-def add_references(workspace, items):
+def add_references(workspace, items, *, compact=False):
     full = '\n'.join(x['diff'] for x in items)
     if not full.strip():
         return items
     # Leave room for JSON escaping and the review instructions.
-    budget = min(9000, max(0, (164000 - len(json.dumps(items, ensure_ascii=False))) // len(items)))
+    evidence = [item.copy() for item in items]
+    if compact:
+        for item in evidence:
+            item['changed_count'] = len(item.pop('changed'))
+    budget = min(9000, max(0, (164000 - len(json.dumps(evidence, ensure_ascii=False))) // len(items)))
     domains = {module(path).split('module-')[-1].lower() for item in items if item['repo']=='backend.git'
                for path in item['changed'] if module(path)}
-    for item in items:
+    for item, output in zip(items, evidence):
         other = '\n'.join(x['diff'] for x in items if x is not item)
         terms = list(dict.fromkeys(symbols(other, external=True) + symbols(item['diff'])))
         modules = {module(path) for path in item['changed']} - {''} if item['repo']=='backend.git' else set()
-        item['related_after'] = references(workspace / item['repo'], item['after'],
+        output['related_after'] = references(workspace / item['repo'], item['after'],
                                            terms, set(item['changed']), budget, modules,
                                            domains if item['repo'] == 'frontend.git' and not item['diff'] else set())
-    return items
+    return evidence
 

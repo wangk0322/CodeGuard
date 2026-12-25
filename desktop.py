@@ -1,4 +1,5 @@
 import os
+from datetime import date, timedelta
 from pathlib import Path
 from queue import Queue, Empty
 import sys
@@ -8,74 +9,50 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from attribution import link_findings
 from markdown_report import save_markdown
-from monitor import DATA, DEFAULT, LABELS, details, git, load, save, scan, validate
+from history import (Record, duration, legacy_commits, recover_commits, unique_authors)
+from monitor import (DATA, LABELS, ConfirmationRequired, git, load, load_config,
+                     report_authors, save, scan, validate)
 from providers import (PROVIDERS, AGY_MODELS, DEFAULT_LABEL, MODEL_KEYS, check_environment,
                        review, cached_codex_models, model_label, selected_model, list_models)
 from tasks import Task, Cancelled, check_cancelled
+from ui import (AMBER, BG, BLUE, DANGER, INK, LINE, MINT, MUTED, NAV, NAV_ACTIVE, NAV_TEXT,
+                PAPER, RISKS, button, configure, divider, fill_commits, fill_report, fit_value, font, icon, label, panel,
+                px, section, size_window)
 import windows
 
 CONFIG = DATA / 'config.json'
-INK, MUTED, BLUE, BG = '#152743', '#536781', '#205BCC', '#F1F5FA'
-FONT = 'Microsoft YaHei UI'
-
-
-def label(parent, text='', size=10, color=INK, bold=False, **kw):
-    return tk.Label(parent, text=text, font=(FONT, size, 'bold' if bold else 'normal'),
-                    bg=parent['bg'], fg=color, anchor='w', justify='left', **kw)
-
-
-def button(parent, text, command, primary=False):
-    return tk.Button(parent, text=text, command=command, font=(FONT, 10, 'bold' if primary else 'normal'),
-                     bg=BLUE if primary else '#E8EFFB', fg='white' if primary else '#174BA6',
-                     activebackground='#16489C' if primary else '#D8E6FD',
-                     activeforeground='white' if primary else '#174BA6',
-                     relief='flat', borderwidth=0, padx=14, pady=7, cursor='hand2')
 
 
 class App:
     def __init__(self, root):
         self.root = root
-        self.config = {**DEFAULT, **load(CONFIG, {})}
+        self.config = load_config(CONFIG)
         self.busy = False
         self.closing = False
         self.task = None
         self.failures = 0
         self.last_error = None
+        self.pending_notice = None
         self.due = time.monotonic()
         self.events = Queue()
-        root.title('CodeGuard 1.4  ·  代码变更监控')
-        root.configure(bg=BG)
-        root.option_add('*Font', (FONT, 10))
-        scale = max(1, root.winfo_fpixels('1i') / 105)
-        width = min(root.winfo_screenwidth()-40, int(960 * scale))
-        height = min(root.winfo_screenheight()-90, int(705 * scale))
-        root.geometry(f'{width}x{height}')
-        root.minsize(min(width, 800), min(height, 600))
-        top = tk.Frame(root, bg='#102441', padx=22, pady=14)
-        top.pack(fill='x')
-        label(top, 'CodeGuard', 17, 'white', True).pack(side='left')
-        label(top, '  /  个人代码监控', 10, '#BED3F4').pack(side='left')
-        self.badge = label(top, '', 10, '#82E3CB', True)
-        self.badge.pack(side='right')
-        self.nav = tk.Frame(root, bg='white', padx=18, pady=7)
-        self.nav.pack(fill='x')
-        self.tabs = []
-        for i, name in enumerate(('监控概览', '仓库与规则')):
-            btn = button(self.nav, name, lambda n=i: self.page(n))
-            btn.pack(side='left', padx=3)
-            self.tabs.append(btn)
-        button(self.nav, '退出', self.exit).pack(side='right', padx=3)
-        self.hide_button = button(self.nav, '收起到托盘', self.hide)
-        self.hide_button.pack(side='right', padx=3)
-        self.cancel_button = button(self.nav, '取消检测', self.cancel)
-        self.cancel_button.configure(state='disabled')
-        self.cancel_button.pack(side='right', padx=3)
-        self.status = label(root, '首次增量检查会记录远程版本。关闭窗口将收起到托盘。', 10, MUTED)
-        self.status.pack(side='bottom', fill='x', padx=22, pady=8)
+        root.title('CodeGuard 1.5  ·  代码变更监控')
+        configure(root)
+        self.build_sidebar()
+        workspace = tk.Frame(root, bg=BG)
+        workspace.pack(fill='both', expand=True)
+        footer = tk.Frame(workspace, bg=PAPER, padx=px(22), height=px(54))
+        footer.pack(side='bottom', fill='x')
+        footer.pack_propagate(False)
+        tk.Frame(workspace, bg=LINE, height=1).pack(side='bottom', fill='x')
+        self.cancel_button = button(footer, '取消检测', self.cancel, kind='cancel')
+        self.status = label(footer, '首次增量检测只记录远程版本。可用「审查最近提交」查看实际结果。', 13, MUTED)
+        self.status.pack(side='left', fill='x', expand=True)
+        self.status.bind('<Configure>', lambda e: self.status.configure(wraplength=max(e.width-4, 1)))
         self.status.bind('<Button-1>', self.error_detail)
-        self.main = tk.Frame(root, bg=BG)
-        self.settings = tk.Frame(root, bg='white')
+        self.main = tk.Frame(workspace, bg=BG)
+        self.settings = tk.Frame(workspace, bg=BG)
         self.build_main()
         self.build_settings()
         self.refresh()
@@ -89,141 +66,324 @@ class App:
             self.hide()
         self.tick()
 
+    def build_sidebar(self):
+        rail = tk.Frame(self.root, width=px(184), bg=NAV)
+        rail.pack(side='left', fill='y')
+        rail.pack_propagate(False)
+        brand = tk.Frame(rail, bg=NAV)
+        brand.pack(fill='x', padx=px(16), pady=(px(25), px(32)))
+        icon(brand, 'shield', MINT, 32).pack(side='left')
+        label(brand, 'CodeGuard', 19, PAPER, True).pack(side='left', padx=(px(7), 0))
+        self.tabs = []
+        for index, (symbol, title) in enumerate((('pulse','监控概览'), ('settings','仓库与规则'))):
+            frame = tk.Frame(rail, bg=NAV)
+            frame.pack(fill='x', padx=px(12), pady=px(3))
+            marker = tk.Frame(frame, width=px(3), bg=NAV)
+            marker.pack(side='left', fill='y')
+            glyph = icon(frame, symbol, NAV_TEXT, 20)
+            glyph.pack(side='left', padx=(px(12), 0))
+            btn = button(frame, title, lambda n=index: self.page(n), kind='nav')
+            btn.pack(side='left', fill='x', expand=True)
+            glyph.bind('<Button-1>', lambda e, b=btn: b.invoke())
+            glyph.configure(cursor='hand2')
+            self.tabs.append((frame, marker, glyph, btn))
+
+        tools = tk.Frame(rail, bg=NAV, padx=px(12), pady=px(16))
+        tools.pack(side='bottom', fill='x')
+        self.hide_button = button(tools, '收起到托盘', self.hide, kind='nav')
+        self.hide_button.pack(fill='x')
+        button(tools, '退出', self.exit, kind='nav').pack(fill='x')
+        tk.Frame(rail, height=1, bg=NAV_ACTIVE).pack(side='bottom', fill='x', padx=px(20))
+        state = tk.Frame(rail, bg=NAV)
+        state.pack(side='bottom', fill='x', padx=px(22), pady=px(22))
+        self.badge = label(state, '', 14, MINT, True)
+        self.badge.pack(fill='x')
+        self.activity = label(state, '', 13, NAV_TEXT)
+        self.activity.pack(fill='x', pady=(px(6), 0))
+
     def page(self, n):
-        for i, page in enumerate([self.main, self.settings]):
-            page.pack_forget()
-            self.tabs[i].configure(bg='#DFEBFF' if i == n else 'white', fg=BLUE if i == n else MUTED)
-        (self.main, self.settings)[n].pack(fill='both', expand=True, padx=20, pady=(14, 0))
+        for index, (frame, marker, glyph, btn) in enumerate(self.tabs):
+            on = index == n
+            bg = NAV_ACTIVE if on else NAV
+            frame.configure(bg=bg)
+            marker.configure(bg=MINT if on else NAV)
+            glyph.configure(bg=bg)
+            btn.select_tab(on)
+        for view in (self.main, self.settings):
+            view.pack_forget()
+        (self.main, self.settings)[n].pack(fill='both', expand=True, padx=px(24), pady=(0, px(16)))
+
+    def heading(self, parent, title):
+        head = tk.Frame(parent, bg=BG)
+        head.pack(fill='x', pady=(px(22), px(18)))
+        label(head, title, 24, INK, True).pack(side='left')
+        return head
 
     def build_main(self):
-        card = tk.Frame(self.main, bg='white', padx=16, pady=12)
+        head = self.heading(self.main, '监控概览')
+        self.poll = button(head, '立即检测', lambda: self.start('poll'), True)
+        self.poll.pack(side='right')
+        self.toggle_button = button(head, '开始监控', self.toggle)
+        self.toggle_button.pack(side='right', padx=px(10))
+
+        card = panel(self.main)
         card.pack(fill='x')
-        self.summary = label(card, '', 11, INK, True)
-        self.summary.pack(fill='x')
-        self.activity = label(card, '', 10, MUTED)
-        self.activity.pack(fill='x', pady=(4, 10))
-        row = tk.Frame(card, bg='white')
+        info = tk.Frame(card, bg=PAPER, padx=px(18), pady=px(16))
+        info.pack(fill='x')
+        self.repo_labels = {}
+        for i, (key, name) in enumerate(LABELS.items()):
+            info.columnconfigure(i, weight=1, uniform='meta')
+            block = tk.Frame(info, bg=PAPER)
+            block.grid(row=0, column=i, sticky='nsew', padx=(0, px(12)))
+            label(block, name + '仓库', 13, MUTED).pack(fill='x')
+            repo = label(block, '', 16, INK, True, width=1)
+            repo.pack(fill='x', pady=px(4))
+            branch = label(block, '', 13, BLUE, width=1)
+            branch.pack(fill='x')
+            self.repo_labels[key] = (repo, branch)
+        info.columnconfigure(2, weight=1, uniform='meta')
+        model = tk.Frame(info, bg=PAPER)
+        model.grid(row=0, column=2, sticky='nsew')
+        label(model, '审查工具', 13, MUTED).pack(fill='x')
+        self.provider_name = label(model, '', 16, INK, True)
+        self.provider_name.pack(fill='x', pady=px(4))
+        self.model_name = label(model, '', 13, MUTED, width=1)
+        self.model_name.pack(fill='x')
+        self.update_overview()
+        divider(card)
+        row = tk.Frame(card, bg=PAPER, padx=px(12), pady=px(9))
         row.pack(fill='x')
-        self.toggle_button = button(row, '开始监控', self.toggle, True)
-        self.toggle_button.pack(side='left')
-        self.poll = button(row, '立即检测', lambda: self.start('poll'))
-        self.poll.pack(side='left', padx=7)
-        self.preview = button(row, '发送预览', lambda: self.start('preview'))
-        self.preview.pack(side='left', padx=(0,7))
         self.latest = button(row, '审查最近提交', lambda: self.start('latest'))
         self.latest.pack(side='left')
-        self.reset = button(row, '重设基线', self.reset_baseline)
+        self.preview = button(row, '发送预览', lambda: self.start('preview'), kind='quiet')
+        self.preview.pack(side='left', padx=px(6))
+        self.reset = button(row, '重设基线', self.reset_baseline, kind='quiet')
         self.reset.pack(side='right')
-        label(card, '立即检测会将新增源码差异、相关片段及关注规则交给所选工具。发送预览只访问 Git，不调用 AI。', 9, MUTED).pack(fill='x', pady=(8,0))
-        header = tk.Frame(self.main, bg=BG, pady=9)
-        header.pack(fill='x')
-        label(header, '审查记录', 11, INK, True).pack(side='left')
-        label(header, '双击查看审查详情或导出 Markdown', 9, MUTED).pack(side='right')
-        panel = tk.Frame(self.main, bg='white')
-        panel.pack(fill='both', expand=True)
-        style = ttk.Style()
-        style.theme_use('clam')
-        style.configure('Treeview', font=(FONT, 10), rowheight=max(36, int(self.root.winfo_fpixels('14p')*2)),
-                        fieldbackground='white', background='white', foreground=INK, borderwidth=0)
-        style.configure('Treeview.Heading', background='#E3EBF7', foreground=MUTED,
-                        font=(FONT, 10, 'bold'), relief='flat', padding=6)
-        style.map('Treeview', background=[('selected', '#DCEAFF')], foreground=[('selected', INK)])
-        self.history = ttk.Treeview(panel, show='headings', columns=('time','result','summary'),
-                                    selectmode='browse', height=5)
-        for key, title, width in [('time','检测时间',150), ('result','结果',104), ('summary','审查摘要',300)]:
-            self.history.heading(key, text=title, anchor='w')
-            self.history.column(key, width=width, stretch=key=='summary', anchor='w')
-        for name, color in [('高风险','#B32532'), ('中风险','#995300'), ('未完成','#AD3030'),
-                            ('未发现','#09705A'), ('已跳过',MUTED)]:
-            self.history.tag_configure(name, foreground=color)
-        scroll = ttk.Scrollbar(panel, command=self.history.yview)
+        label(self.main, '检测会将代码差异、关联片段和关注规则交给所选工具。「发送预览」仅访问 Git。', 13, MUTED,
+              wraplength=px(640)).pack(fill='x', pady=(px(6), px(10)))
+        self.build_history()
+
+    def update_overview(self):
+        for key, (repo, branch) in self.repo_labels.items():
+            path = self.config[key]
+            repo.configure(fg=INK if path else MUTED)
+            fit_value(repo, Path(path).name if path else '未配置')
+            fit_value(branch, self.config[key+'_branch'] if path else '—')
+        provider = self.config['provider']
+        self.provider_name.configure(text=PROVIDERS[provider].name)
+        fit_value(self.model_name, model_label(provider, self.config[MODEL_KEYS[provider]]))
+
+    def build_history(self):
+        stats = tk.Frame(self.main, bg=BG)
+        stats.pack(fill='x', pady=(0, px(10)))
+        self.metrics = []
+        for col, (title, color) in enumerate([('审查记录', BLUE), ('风险总数', AMBER),
+                                               ('高风险问题', DANGER), ('提交人数', INK)]):
+            stats.columnconfigure(col, weight=1, uniform='stats')
+            card = panel(stats)
+            card.grid(row=0, column=col, sticky='ew', padx=(px(8) if col else 0, 0))
+            label(card, title, 13, MUTED).pack(side='left', padx=px(10))
+            number = label(card, '0', 19, color, True)
+            number.pack(side='right', padx=px(10), pady=px(7))
+            self.metrics.append(number)
+        header = tk.Frame(self.main, bg=BG)
+        header.pack(fill='x', pady=(0, px(7)))
+        label(header, '审查记录', 18, INK, True).pack(side='left')
+        self.count = label(header, '', 13, MUTED)
+        self.count.pack(side='left', padx=px(7))
+
+        def selector(width, choices):
+            combo = ttk.Combobox(header, width=width, state='readonly', font=font(13), values=choices)
+            combo.current(0)
+            combo.pack(side='right', padx=(px(6), 0))
+            combo.bind('<<ComboboxSelected>>', self.filter_history)
+            return combo
+
+        self.result_filter = selector(8, ['全部结果', '仅看风险', *RISKS])
+        self.scope_filter = selector(8, ['全部范围', '前端', '后端', '前后端'])
+        self.author_filter = selector(12, ['全部提交人'])
+        self.time_filter = selector(8, ['全部时间', '今天', '近 7 天', '近 30 天'])
+
+        bottom = tk.Frame(self.main, bg=BG)
+        bottom.pack(side='bottom', fill='x', pady=(px(10), 0))
+        self.detail_button = button(bottom, '查看详情', self.open_report)
+        self.detail_button.pack(side='right')
+        self.commit_button = button(bottom, '按提交人查看', lambda: self.open_report(by_author=True))
+        self.commit_button.pack(side='right', padx=(px(8), px(8)))
+        button(bottom, '打开报告目录', self.open_folder, kind='quiet').pack(side='right', padx=px(8))
+        label(bottom, '最近 200 条  ·  风险按整批统计', 13, MUTED).pack(side='left')
+        box = panel(self.main)
+        box.pack(fill='both', expand=True)
+        self.history = ttk.Treeview(box, columns=('time','authors','scope','files','risks','provider','elapsed'),
+                                    selectmode='browse', height=3)
+        for key, title, width in [('#0','结果',98), ('time','检测时间',126), ('authors','提交人',145),
+                                  ('scope','变更范围',80), ('files','变更文件',80), ('risks','风险数量',130),
+                                  ('provider','审查工具',105), ('elapsed','耗时',70)]:
+            align = 'w' if key == '#0' else 'center'
+            self.history.heading(key, text=title, anchor=align)
+            self.history.column(key, width=px(width), minwidth=px(112 if key=='authors' else 60),
+                                stretch=key=='authors', anchor=align)
+        self.dots = {}
+        for name, color in RISKS.items():
+            dot = tk.PhotoImage(master=box, width=px(22), height=px(14))
+            for y in range(dot.height()):
+                for x in range(dot.width()):
+                    if (x-px(11))**2 + (y-px(7))**2 <= px(4)**2:
+                        dot.put(color, (x, y))
+            self.dots[name] = dot
+        self.history.tag_configure('stripe', background='#F8FAFD')
+        scroll = ttk.Scrollbar(box, command=self.history.yview)
+        horizontal = ttk.Scrollbar(box, orient='horizontal', command=self.history.xview)
+        def update_scroll(first, last):
+            if float(first) == 0 and float(last) == 1:
+                horizontal.pack_forget()
+            elif not horizontal.winfo_manager():
+                horizontal.pack(side='bottom', fill='x', before=scroll)
+            horizontal.set(first, last)
+
         scroll.pack(side='right', fill='y')
-        self.history.configure(yscrollcommand=scroll.set)
+        self.history.configure(yscrollcommand=scroll.set, xscrollcommand=update_scroll)
         self.history.pack(fill='both', expand=True)
+        self.history.bind('<Button-1>', self.click_author)
+        self.history.bind('<Motion>', lambda e: self.history.configure(
+            cursor='hand2' if self.history.identify_column(e.x)=='#2' and self.history.identify_row(e.y) else ''))
         self.history.bind('<Double-1>', self.open_report)
         self.history.bind('<Return>', self.open_report)
-        self.empty = label(panel, '暂无审查记录。设置仓库后可点击「审查最近提交」。', 10, MUTED)
-        bottom = tk.Frame(self.main, bg=BG, pady=6)
-        bottom.pack(fill='x')
-        button(bottom, '查看详情', self.open_report).pack(side='right')
-        button(bottom, '打开报告目录', self.open_folder).pack(side='right', padx=8)
-        label(bottom, '最近 200 条  ·  静态审查，不执行项目代码', 9, MUTED).pack(side='left')
+        self.empty = tk.Frame(box, bg=PAPER)
+        self.empty_title = label(self.empty, '', 16, INK, True)
+        self.empty_title.pack()
+        self.empty_hint = label(self.empty, '', 13, MUTED)
+        self.empty_hint.pack(pady=(px(6), 0))
 
     def build_settings(self):
-        foot = tk.Frame(self.settings, bg='white', padx=16, pady=10)
-        foot.pack(side='bottom', fill='x')
-        self.save_button = button(foot, '保存设置', self.apply, True)
+        head = self.heading(self.settings, '仓库与规则')
+        self.save_button = button(head, '保存设置', self.apply, True)
         self.save_button.pack(side='right')
-        self.check_button = button(foot, '检查本机环境', self.check)
-        self.check_button.pack(side='right', padx=8)
-        self.trial_button = button(foot, '试运行', lambda: self.check(True))
+        self.check_button = button(head, '检查本机环境', self.check)
+        self.check_button.pack(side='right', padx=px(10))
+        self.trial_button = button(head, '试运行', lambda: self.check(True), kind='quiet')
         self.trial_button.pack(side='right')
-        label(foot, '保存后可在「监控概览」开启监控。', 9, MUTED).pack(side='left')
-        canvas = tk.Canvas(self.settings, bg='white', highlightthickness=0)
+
+        canvas = tk.Canvas(self.settings, bg=BG, bd=0, highlightthickness=0, yscrollincrement=px(16))
         bar = ttk.Scrollbar(self.settings, command=canvas.yview)
         bar.pack(side='right', fill='y')
         canvas.pack(side='left', fill='both', expand=True)
         canvas.configure(yscrollcommand=bar.set)
-        form = tk.Frame(canvas, bg='white', padx=20, pady=12)
+        form = tk.Frame(canvas, bg=BG)
         slot = canvas.create_window(0, 0, window=form, anchor='nw')
-        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(slot, width=e.width))
+        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(slot, width=e.width-px(8)))
         form.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
-        self.root.bind('<MouseWheel>', lambda e: canvas.yview_scroll(-int(e.delta/120), 'units')
-                       if self.settings.winfo_ismapped() and e.widget.winfo_toplevel() == self.root else None)
-        form.columnconfigure(1, weight=1)
-        self.values = {k: (tk.BooleanVar if isinstance(v, bool) else tk.StringVar)(value=v)
-                       for k, v in self.config.items()}
 
-        def entry(k, col, row, width):
-            ttk.Entry(form, textvariable=self.values[k], width=width, font=(FONT, 10)).grid(
-                row=row, column=col, sticky='ew', padx=6, pady=5, ipady=4)
-        label(form, '本地 Git 仓库', 11, INK, True).grid(row=0, column=0, columnspan=5, sticky='w')
-        label(form, '可只选一端。读取 origin，独立拉取指定远程分支，不改本地开发目录。', 9, MUTED).grid(
-            row=1, column=0, columnspan=5, sticky='w', pady=(2, 6))
-        for i, (key, name) in enumerate(LABELS.items(), 2):
-            label(form, name + '目录').grid(row=i, column=0, sticky='w')
-            entry(key, 1, i, 24)
-            button(form, '选择', lambda k=key: self.choose(k)).grid(row=i, column=2, padx=4)
-            label(form, '分支').grid(row=i, column=3, padx=(10, 2))
-            entry(key + '_branch', 4, i, 16)
-        label(form, '本人邮箱').grid(row=4, column=0, sticky='w')
-        entry('identity', 1, 4, 24)
-        label(form, '间隔（分钟）').grid(row=4, column=2, columnspan=2)
-        entry('minutes', 4, 4, 16)
-        options = tk.Frame(form, bg='white')
-        options.grid(row=5, column=0, columnspan=5, sticky='w', pady=4)
-        for key, title in [('ignore_self','跳过纯本人提交'), ('alerts_only','前台仅提醒风险和失败'), ('startup','登录 Windows 后启动')]:
-            tk.Checkbutton(options, text=title, variable=self.values[key], bg='white', fg=INK,
-                           activebackground='white', selectcolor='white').pack(side='left', padx=(0,12))
-        row = tk.Frame(form, bg='white')
-        row.grid(row=6, column=0, columnspan=5, sticky='w', pady=(8, 6))
-        label(row, '审查工具', 11, INK, True).pack(side='left', padx=(0,10))
-        self.provider_box = ttk.Combobox(row, state='readonly', width=16,
+        def wheel(event):
+            if (self.settings.winfo_ismapped() and isinstance(event.widget, tk.Widget)
+                    and event.widget.winfo_toplevel() == self.root
+                    and event.widget != self.focus):
+                canvas.yview_scroll(-int(event.delta/120)*3, 'units')
+            return 'break'
+
+        def reveal(event):
+            # Keep keyboard navigation usable below the fold.
+            field = event.widget
+            if not isinstance(field, tk.Widget) or not str(field).startswith(str(form) + '.') or not field.winfo_ismapped():
+                return
+            y = field.winfo_rooty() - canvas.winfo_rooty()
+            bottom = y + field.winfo_height() - canvas.winfo_height()
+            if y < 0 or bottom > 0:
+                delta = y - px(12) if y < 0 else bottom + px(12)
+                canvas.yview_moveto((canvas.canvasy(0) + delta) / max(1, form.winfo_height()))
+
+        self.root.bind('<MouseWheel>', wheel)
+        self.root.bind('<FocusIn>', reveal, add='+')
+        self.values = {key: (tk.BooleanVar if isinstance(value, bool) else tk.StringVar)(value=value)
+                       for key, value in self.config.items()}
+
+        def entry(parent, key, row, col, width=1):
+            ttk.Entry(parent, textvariable=self.values[key], width=width, font=font()).grid(
+                row=row, column=col, sticky='ew', pady=px(4))
+
+        repos = section(form, 'branch', '监控仓库', '至少选择一个本地 Git 仓库，分支名无需填写 origin/')
+        paths = tk.Frame(repos, bg=PAPER)
+        paths.pack(fill='x')
+        paths.columnconfigure(1, weight=1)
+        label(paths, '本地目录', 13, MUTED).grid(row=0, column=1, sticky='w')
+        label(paths, '远程分支', 13, MUTED).grid(row=0, column=3, sticky='w')
+        for i, (key, name) in enumerate(LABELS.items(), 1):
+            label(paths, name, 14, INK, True).grid(row=i, column=0, padx=(0, px(16)))
+            entry(paths, key, i, 1)
+            button(paths, '选择', lambda k=key: self.choose(k)).grid(row=i, column=2, padx=px(10))
+            entry(paths, key+'_branch', i, 3, 16)
+
+        ai = section(form, 'review', 'AI 审查', '每批最多等待 15 分钟')
+        row = tk.Frame(ai, bg=PAPER)
+        row.pack(fill='x')
+        row.columnconfigure(1, weight=1)
+        label(row, '审查工具', 13, MUTED).grid(row=0, column=0, sticky='w')
+        label(row, '审查模型', 13, MUTED).grid(row=0, column=1, sticky='w')
+        self.provider_box = ttk.Combobox(row, state='readonly', width=15, font=font(),
                                          values=[tool.name for tool in PROVIDERS.values()])
         self.provider_box.set(PROVIDERS[self.config['provider']].name)
-        self.provider_box.pack(side='left')
-        self.cli_hint = label(row, '', 9, MUTED)
-        self.cli_hint.pack(side='left', padx=10)
+        self.provider_box.grid(row=1, column=0, padx=(0, px(16)), pady=px(5))
         self.provider_box.bind('<<ComboboxSelected>>', self.select_provider)
-        self.model_row = tk.Frame(form, bg='white')
-        self.model_row.grid(row=7, column=0, columnspan=5, sticky='w', pady=4)
-        label(self.model_row, '审查模型', 11, INK, True).pack(side='left', padx=(0,10))
         self.model_options = {'codex': cached_codex_models(), 'cursor': []}
         self.model_key = None
-        self.model_box = ttk.Combobox(self.model_row, width=28)
-        self.model_box.pack(side='left')
-        self.reload_models = button(self.model_row, '刷新模型', self.refresh_models)
-        self.reload_models.pack(side='left', padx=6)
-        label(self.model_row, '  每批最多等待 15 分钟', 9, MUTED).pack(side='left')
+        self.model_box = ttk.Combobox(row, width=1, font=font())
+        self.model_box.grid(row=1, column=1, sticky='ew')
+        for combo in (self.provider_box, self.model_box):
+            combo.bind('<MouseWheel>', wheel)
+        self.reload_models = button(row, '刷新模型', self.refresh_models)
+        self.reload_models.grid(row=1, column=2, padx=(px(10), 0))
+        self.cli_hint = label(ai, '', 13, MUTED, wraplength=px(600))
+        self.cli_hint.pack(fill='x')
         self.select_provider()
-        label(form, '重点关注的功能和规则（可选）', 10, INK, True).grid(row=8, column=0, columnspan=5, sticky='w', pady=4)
-        self.focus = tk.Text(form, font=(FONT, 10), wrap='word', height=3, bg='#F5F8FD', fg=INK,
-                             relief='flat', highlightbackground='#CFDAE9', highlightthickness=1, padx=8, pady=6)
-        self.focus.grid(row=9, column=0, columnspan=5, sticky='ew')
+        rule = tk.Frame(ai, bg=PAPER)
+        rule.pack(fill='x', pady=(px(14), px(6)))
+        label(rule, '重点关注的功能和规则（可选）', 14).pack(side='left')
+        counter = label(rule, '', 13, MUTED)
+        counter.pack(side='right')
+        self.focus = tk.Text(ai, font=font(), width=1, wrap='word', height=3, bg='#F8FAFD', fg=INK,
+                             relief='flat', highlightbackground='#B9C7DA', highlightcolor=BLUE,
+                             highlightthickness=1, padx=px(9), pady=px(7), undo=True)
+        self.focus.pack(fill='x')
+
+        def count_chars(event=None):
+            length = len(self.focus.get('1.0', 'end-1c'))
+            counter.configure(text=f'{length} / 2000', fg=DANGER if length > 2000 else MUTED)
+            self.focus.edit_modified(False)
+
         self.focus.insert('1.0', self.config['focus'])
-        label(form, '只向所选工具发送源码差异、相关片段和关注规则，使用该工具的账号额度。\n'
-                    '首次增量检测仅记录版本。最近提交审查会分别比较两端最新提交与其第一父提交。', 9, MUTED).grid(
-                        row=10, column=0, columnspan=5, sticky='w', pady=8)
+        count_chars()
+        self.focus.bind('<<Modified>>', count_chars)
+        def leave_rules(event):
+            self.focus.tk_focusNext().focus_set()
+            return 'break'
+
+        self.focus.bind('<Tab>', leave_rules)
+        label(ai, '审查会向所选工具发送变更路径、代码差异、关联片段和关注规则，并使用该账号的额度。',
+              13, MUTED, wraplength=px(600)).pack(fill='x', pady=(px(7), 0))
+
+        prefs = section(form, 'settings', '监控偏好', '保存后可在「监控概览」开启自动监控')
+        row = tk.Frame(prefs, bg=PAPER)
+        row.pack(fill='x')
+        row.columnconfigure(1, weight=1)
+        label(row, '本人邮箱', 13, MUTED).grid(row=0, column=0, padx=(0, px(10)))
+        entry(row, 'identity', 0, 1)
+        for col, (key, title, choices) in enumerate([
+                ('minutes', '检测间隔（分钟）', (5, 15, 30, 60)),
+                ('auto_batches', '免确认上限（批）', (1, 4, 8, 16, 24, 32))]):
+            label(row, title, 13, MUTED).grid(row=0, column=2+col*2, padx=px(9))
+            combo = ttk.Combobox(row, textvariable=self.values[key], values=choices,
+                                 width=5, font=font())
+            combo.grid(row=0, column=3+col*2)
+            combo.bind('<MouseWheel>', wheel)
+        options = tk.Frame(prefs, bg=PAPER)
+        options.pack(fill='x', pady=(px(9), 0))
+        for key, title in [('ignore_self','跳过纯本人提交'), ('alerts_only','前台仅提醒风险和失败'),
+                           ('startup','登录 Windows 后启动')]:
+            ttk.Checkbutton(options, text=title, variable=self.values[key], cursor='hand2').pack(
+                side='left', padx=(0, px(15)))
+        label(prefs, '仅跳过本人提交时需要 Git 邮箱。检测间隔可设为 1 至 1440 分钟。\n'
+              '每批单独调用 AI，最多两批并行。超过免确认上限请点「立即检测」确认，单次最多 32 批。', 13, MUTED,
+              wraplength=px(600)).pack(fill='x', pady=(px(8), 0))
 
     def choose(self, key):
         folder = filedialog.askdirectory(title='选择' + LABELS[key] + '本地仓库')
@@ -331,6 +491,7 @@ class App:
             messagebox.showerror('保存失败', str(e))
             return
         self.config = cfg
+        self.update_overview()
         self.due = time.monotonic()
         self.failures = 0
         self.status.configure(text='设置已保存。自动监控和「立即检测」共用同一进度。', fg=MUTED)
@@ -389,12 +550,15 @@ class App:
         for btn in self.controls:
             btn.configure(state='disabled')
         self.cancel_button.configure(state='normal')
+        self.cancel_button.pack(side='right', before=self.status)
         self.task = task = Task()
         def runner():
             try:
                 result = task.execute(work)
             except Cancelled:
                 result = ('cancelled', '', None)
+            except ConfirmationRequired as exc:
+                result = ('pending', str(exc), None)
             except Exception as e:
                 result = ('error', str(e), None)
             if task.stopped.is_set() and result[0] != 'done':
@@ -434,7 +598,7 @@ class App:
                 if self.closing:
                     self.exit()
                     return
-                self.cancel_button.configure(state='disabled')
+                self.cancel_button.pack_forget()
                 for btn in self.controls:
                     btn.configure(state='normal')
                 if self.model_key != 'antigravity':
@@ -455,13 +619,23 @@ class App:
                     continue
                 if kind in ('check_ok', 'check_failed'):
                     self.select_provider()
-                    self.status.configure(text=msg.splitlines()[0], fg=MUTED if kind=='check_ok' else '#AA3030')
+                    self.status.configure(text=msg.splitlines()[0], fg=MUTED if kind=='check_ok' else DANGER)
                     if self.root.state() in ('withdrawn', 'iconic'):
                         self.tray.notify(report, msg, kind=='check_failed')
                         continue
                     dialog = messagebox.showinfo if kind == 'check_ok' else messagebox.showerror
                     dialog(f'{report} · ' + ('检查通过' if kind == 'check_ok' else '检查失败'), msg)
                     continue
+                if kind == 'pending':
+                    self.last_error = None
+                    self.failures = 0
+                    self.due = time.monotonic() + int(self.config['minutes']) * 60
+                    self.status.configure(text='等待确认  ·  ' + msg, fg=AMBER, cursor='')
+                    if self.pending_notice != msg:
+                        self.tray.notify('CodeGuard · 等待确认', msg, False)
+                    self.pending_notice = msg
+                    continue
+                self.pending_notice = None
                 failed = kind == 'error' or report and not report['complete']
                 self.failures = self.failures + 1 if failed else 0
                 interval = int(self.config['minutes']) * 60
@@ -470,7 +644,7 @@ class App:
                 prefix = '检测未完成（点击查看）  ' if failed else ''
                 elapsed = time.monotonic() - self.started
                 self.status.configure(text=time.strftime('%H:%M:%S  ') + f'耗时 {elapsed:.1f} 秒  ' + prefix + msg.replace('\n',' ')[:84],
-                                      fg='#AA3030' if failed else MUTED, cursor='hand2' if failed else '')
+                                      fg=DANGER if failed else MUTED, cursor='hand2' if failed else '')
                 if report:
                     self.refresh()
                 if failed and self.last_error != msg:
@@ -485,23 +659,19 @@ class App:
         if active and not self.busy and time.monotonic() >= self.due:
             self.start('auto')
         self.toggle_button.configure(text='暂停监控' if active else '开始监控')
-        self.badge.configure(text='●  检测中' if self.busy else '●  监控中' if active else '○  已暂停')
-        names = [f"{name}   {Path(self.config[k]).name} / {self.config[k+'_branch']}"
-                 for k, name in LABELS.items() if self.config[k]]
-        self.summary.configure(text='     ·     '.join(names) or '请先选择 Git 仓库')
         delay = max(0, int(self.due - time.monotonic()))
+        hint = f"每 {self.config['minutes']} 分钟检查"
         if self.busy:
             minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
-            hint = f'{self.stage}  ·  {minutes:02d}:{seconds:02d}'
-            self.status.configure(text=hint, fg=BLUE)
+            hint = f'已用时 {minutes:02d}:{seconds:02d}'
+            self.status.configure(text=f'{self.stage}  ·  {minutes:02d}:{seconds:02d}', fg=BLUE)
+            self.badge.configure(text='●  检测中', fg='#9DC4FF')
         elif active:
             hint = f'{delay//60:02d}:{delay%60:02d} 后' + ('重试' if self.failures else '检查')
+            self.badge.configure(text='●  监控中', fg=MINT)
         else:
-            hint = '自动监控已暂停'
-        provider = self.config['provider']
-        shown = model_label(provider, self.config[MODEL_KEYS[provider]])
-        self.activity.configure(text=hint if self.busy else
-                                f"{PROVIDERS[provider].name} · {shown}   /   每 {self.config['minutes']} 分钟   /   {hint}")
+            self.badge.configure(text='○  已暂停', fg=NAV_TEXT)
+        self.activity.configure(text=hint)
         self.tick_timer = self.root.after(150 if self.busy else 350, self.tick)
 
     def show_preview(self, message, prompts):
@@ -510,17 +680,24 @@ class App:
         if not prompts:
             messagebox.showinfo('发送预览 · ' + name, message)
             return
-        win = tk.Toplevel(self.root, bg='white')
+        win = tk.Toplevel(self.root, bg=BG)
         win.title('发送预览 · ' + name)
-        win.geometry(f'{min(950,self.root.winfo_screenwidth()-80)}x{min(700,self.root.winfo_screenheight()-120)}')
-        label(win, message, 11, INK, True).pack(fill='x', padx=16, pady=(12,4))
-        label(win, '下方为 CodeGuard 准备的审查提示词和数据，已展开换行。正式检测重新获取远端版本。', 9, MUTED).pack(fill='x', padx=16)
+        size_window(win, 950, 700)
+        head = tk.Frame(win, bg=PAPER, padx=px(22), pady=px(16))
+        head.pack(fill='x')
+        label(head, '发送预览', 20, INK, True).pack(anchor='w')
+        label(head, name + '  ·  ' + message, 14, BLUE, wraplength=px(690)).pack(fill='x', pady=px(5))
+        label(head, '下方是拟发送的提示词和数据，已展开换行。正式检测时将重新获取远程版本。',
+              13, MUTED, wraplength=px(690)).pack(fill='x')
         if self.config['active']:
-            label(win, '自动监控仍按计划运行。仅想查看内容时，请先暂停监控。', 9, '#995300').pack(fill='x', padx=16)
-        selector = ttk.Combobox(win, state='readonly', values=[item[0] for item in prompts])
-        selector.pack(fill='x', padx=16, pady=8)
-        view = ScrolledText(win, wrap='char', padx=12, pady=8, font=('Consolas',10), relief='flat', bg=BG)
-        view.pack(fill='both', expand=True, padx=16, pady=(0,16))
+            label(head, '自动监控仍按计划运行。仅想查看内容时，请先暂停监控。', 13, AMBER).pack(fill='x')
+        divider(win)
+        selector = ttk.Combobox(win, state='readonly', font=font(), values=[item[0] for item in prompts])
+        selector.pack(fill='x', padx=px(20), pady=px(12))
+        view = ScrolledText(win, wrap='char', padx=px(16), pady=px(12), font=font(14, family='Consolas'),
+                            relief='flat', bg=NAV, fg='#E3EFFB', selectbackground=BLUE, selectforeground=PAPER)
+        view.pack(fill='both', expand=True, padx=px(20), pady=(0, px(18)))
+
         def display(event=None):
             view.configure(state='normal')
             view.delete('1.0','end')
@@ -532,26 +709,84 @@ class App:
         win.bind('<Escape>', lambda e: win.destroy())
 
     def refresh(self):
-        self.history.delete(*self.history.get_children())
+        self.records = []
         for path in sorted((DATA / 'reports').glob('*.json'), reverse=True)[:200]:
             try:
-                r = load(path, {})
-                self.history.insert('', 'end', iid=path.name, values=(r['time'][5:], r['result'],
-                                    r.get('provider', 'Codex') + ' · ' + r['summary'].replace('\n',' ')), tags=(r['result'],))
-            except (OSError, KeyError, ValueError):
+                self.records.append(Record.from_report(path.name, load(path, {})))
+            except (OSError, KeyError, TypeError, ValueError):
                 continue
-        if self.history.get_children():
+        authors = unique_authors(name for row in self.records for name in row.authors)
+        selected = self.author_filter.get()
+        self.author_filter.configure(values=['全部提交人', *sorted(authors, key=str.casefold)])
+        if selected not in authors:
+            self.author_filter.current(0)
+        self.filter_history()
+
+    def filter_history(self, event=None):
+        selected = self.history.selection()
+        self.history.delete(*self.history.get_children())
+        choice = self.result_filter.get()
+        author = self.author_filter.get() if self.author_filter.current() > 0 else ''
+        scope = self.scope_filter.get()
+        days = (None, 1, 7, 30)[self.time_filter.current()]
+        since = date.today() - timedelta(days=days-1) if days else None
+        people = set()
+        total_risks = high = visible = 0
+        for row in self.records:
+            if since and row.when.date() < since:
+                continue
+            if scope != '全部范围' and row.scope != scope:
+                continue
+            if author and not any(n.casefold() == author.casefold() for n in row.authors):
+                continue
+            if choice == '仅看风险':
+                if not row.risks:
+                    continue
+            elif choice != '全部结果' and row.result != choice:
+                continue
+            self.history.insert('', 'end', iid=row.filename, text=row.result,
+                                image=self.dots.get(row.result, ''), values=row.values(author),
+                                tags=('stripe',) if visible % 2 else ())
+            people.update(n.casefold() for n in row.authors)
+            total_risks += sum(row.risks.values())
+            high += row.risks['高']
+            visible += 1
+        for widget, value in zip(self.metrics, (visible, total_risks, high, len(people))):
+            widget.configure(text=str(value))
+        items = self.history.get_children()
+        self.count.configure(text=f'{visible} / {len(self.records)}' if visible != len(self.records) else '')
+        self.commit_button.configure(state='normal' if items else 'disabled')
+        self.detail_button.configure(state='normal' if items else 'disabled')
+        if items:
             self.empty.place_forget()
-            self.history.selection_set(self.history.get_children()[0])
+            item = selected[0] if selected and selected[0] in items else items[0]
+            self.history.selection_set(item)
+            self.history.focus(item)
+            self.history.see(item)
         else:
-            self.empty.place(relx=.5, rely=.54, anchor='center')
+            self.empty_title.configure(text='没有匹配的记录' if self.records else '暂无审查记录')
+            self.empty_hint.configure(text='请调整筛选条件。' if self.records else
+                                     '配置仓库后，点击「审查最近提交」生成第一份报告。')
+            self.empty.place(relx=.5, rely=.59, anchor='center')
 
     def open_folder(self):
         folder = DATA / 'reports'
         folder.mkdir(parents=True, exist_ok=True)
         os.startfile(folder)
 
-    def open_report(self, event=None):
+    def click_author(self, event):
+        row = self.history.identify_row(event.y)
+        if (row and self.history.identify_column(event.x) == '#2'
+                and self.history.identify_region(event.x, event.y) == 'cell'):
+            self.history.selection_set(row)
+            self.history.focus(row)
+            self.open_report(by_author=True)
+            return 'break'
+
+    def open_report(self, event=None, by_author=False):
+        if event and event.num == 1 and (not self.history.identify_row(event.y)
+                                         or self.history.identify_column(event.x) == '#2'):
+            return
         items = self.history.selection()
         if not items:
             return
@@ -559,14 +794,20 @@ class App:
         if not report:
             self.refresh()
             return
-        win = tk.Toplevel(self.root)
+        win = tk.Toplevel(self.root, bg=BG)
         win.title('审查详情  ·  ' + report['time'])
-        win.geometry(f'{min(880,self.root.winfo_screenwidth()-80)}x{min(680,self.root.winfo_screenheight()-120)}')
+        size_window(win, 880, 690)
         filename = f'CodeGuard-审查报告-{Path(items[0]).stem}.md'
+        recover = bool('commits' not in report and report.get('changes'))
+        pending = recover or any('git_links' not in issue for issue in report['findings'])
+        if 'commits' not in report:
+            report['commits'] = legacy_commits(report)
 
         def export(event=None):
+            if export_button['state'] == 'disabled':
+                return 'break'
             path = filedialog.asksaveasfilename(
-                parent=win, title='导出审查报告', initialfile=filename,
+                parent=win, title='导出审查报告', initialdir=str(DATA / 'exports'), initialfile=filename,
                 defaultextension='.md', filetypes=[('Markdown 文档', '*.md')], confirmoverwrite=True)
             if path:
                 try:
@@ -577,17 +818,106 @@ class App:
                     messagebox.showinfo('导出成功', f'审查报告已保存到\n{path}', parent=win)
             return 'break'
 
-        toolbar = tk.Frame(win, bg=BG, padx=16, pady=8)
+        toolbar = tk.Frame(win, bg=BG, padx=px(22), pady=px(15))
         toolbar.pack(fill='x')
-        button(toolbar, '导出 Markdown', export, True).pack(side='right')
-        label(toolbar, 'Ctrl+S', 9, MUTED).pack(side='right', padx=10)
+        export_button = button(toolbar, '导出 Markdown', export, True)
+        export_button.pack(side='right')
+        label(toolbar, '导出整批报告  ·  Ctrl+S', 13, MUTED).pack(side='right', padx=px(12))
+        label(toolbar, '审查详情', 20, INK, True).pack(side='left')
+        result = report['result']
+        label(toolbar, result, 15, RISKS.get(result, MUTED), True).pack(side='left', padx=px(14))
+        provider = report.get('provider', 'Codex')
+        model = model_label(provider.lower(), report['model']) if report.get('model') else ''
+        elapsed = '耗时 ' + duration(report['elapsed']) if 'elapsed' in report else ''
+        info = '   ·   '.join(filter(None, (report['time'], report['kind'], provider, model, elapsed)))
+        label(win, info, 13, MUTED, wraplength=px(710)).pack(fill='x', padx=px(22), pady=(0, px(14)))
+        divider(win)
         win.bind('<Control-s>', export)
-        view = ScrolledText(win, wrap='char', padx=22, pady=18, fg=INK, bg='white',
-                            font=(FONT,11), spacing1=4, spacing3=3, relief='flat')
+        tabs = ttk.Notebook(win)
+        tabs.pack(fill='both', expand=True)
+        review = tk.Frame(tabs, bg=PAPER)
+        changes = tk.Frame(tabs, bg=PAPER)
+        tabs.add(review, text='整批审查')
+        tabs.add(changes, text='按提交人查看')
+        view = ScrolledText(review, wrap='char', padx=px(24), pady=px(8), fg=INK, bg=PAPER,
+                            font=font(15), spacing1=px(3), spacing3=px(4), relief='flat')
         view.pack(fill='both', expand=True)
-        view.insert('1.0', details(report))
-        view.configure(state='disabled')
+        fill_report(view, report, report_authors(report), pending)
+        bar = tk.Frame(changes, bg=PAPER, padx=px(18), pady=px(10))
+        bar.pack(fill='x')
+        selector = ttk.Combobox(bar, state='readonly', font=font(), width=18)
+        selector.pack(side='left')
+        paths = tk.BooleanVar(win)
+        message = label(bar, '', 13, MUTED)
+        message.pack(side='right')
+        divider(changes)
+        log = ScrolledText(changes, wrap='char', padx=px(20), pady=px(10), fg=INK, bg=PAPER,
+                           font=font(14), spacing3=px(4), relief='flat')
+        log.pack(fill='both', expand=True)
+
+        def display(*_):
+            name = selector.get() if selector.current() > 0 else ''
+            fill_commits(log, report['commits'], name, paths.get(), report['findings'])
+
+        def select_author(event=None):
+            paths.set(selector.current() > 0)
+            display()
+
+        def update_commits(commits):
+            selected = selector.get() or (self.author_filter.get() if self.author_filter.current() > 0 else '')
+            report['commits'] = commits
+            authors = unique_authors(c['author'] for c in commits)
+            selector.configure(values=['全部提交人', *authors])
+            selector.current(next((i for i, a in enumerate(authors, 1) if a.casefold() == selected.casefold()), 0))
+            message.configure(text=f'共 {len(authors)} 人  ·  {len(commits)} 条提交')
+            display()
+
+        selector.bind('<<ComboboxSelected>>', select_author)
+        ttk.Checkbutton(bar, text='显示文件路径', variable=paths, command=display).pack(side='left', padx=px(14))
+        paths.set(self.author_filter.current() > 0 or len(report_authors(report)) == 1)
+        update_commits(report['commits'])
+        if by_author:
+            tabs.select(changes)
+        if pending:
+            message.configure(text='正在关联本地 Git 提交…')
+            export_button.configure(state='disabled', text='正在关联提交…')
+
+            def on_ready(data):
+                commits, findings = data
+                report['findings'] = findings
+                update_commits(commits)
+                fill_report(view, report, report_authors(report))
+                export_button.configure(state='normal', text='导出 Markdown')
+
+            self.recover_history(win, report, recover, on_ready)
         win.bind('<Escape>', lambda e: win.destroy())
+
+    def recover_history(self, win, report, recover, update):
+        # Older reports have only short log lines. Avoid Git work on the Tk thread.
+        ready = Queue()
+
+        def worker():
+            commits, findings = report['commits'], report['findings']
+            try:
+                if recover:
+                    commits = recover_commits(report, DATA / 'mirrors')
+                findings = link_findings(dict(report, commits=commits), DATA / 'mirrors')
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                # Missing historical objects must not make the original report unusable.
+                pass
+            finally:
+                ready.put((commits, findings))
+
+        def poll():
+            if not win.winfo_exists():
+                return
+            try:
+                update(ready.get_nowait())
+            except Empty:
+                self.root.after(100, poll)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(100, poll)
 
     def hide(self):
         if self.tray.available:

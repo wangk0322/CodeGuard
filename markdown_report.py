@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
+from attribution import NOTICE, link_descriptions
+from history import changed_paths, commit_title, duration, grouped_commits
 from providers import model_label
 
 
@@ -38,16 +40,20 @@ def render(report):
              f"- **审查类型**　{prose(report['kind'])}",
              f'- **审查工具**　{prose(tool)}',
              f'- **审查结果**　{prose(status)}', '']
+    if 'elapsed' in report:
+        lines.insert(-1, f"- **检测耗时（分秒）**　{duration(report['elapsed'])}")
     if issues:
         counts = [f"{level}风险 {sum(i['level'] == level for i in issues)} 项"
                   for level in ('高', '中', '低')]
         lines.extend(['　·　'.join(counts), ''])
 
     lines.extend(['## 审查摘要', '', prose(report['summary']), ''])
+    index_by_sha = {(c['repo'], c['sha']): c for c in report.get('commits', [])}
     if issues:
-        lines.extend(['## 风险详情', ''])
+        lines.extend(['## 风险详情', '', NOTICE, ''])
     for index, issue in enumerate(issues, 1):
         lines.extend([f"### {index}. {prose(issue['level'])}风险 · {prose(issue['feature'])}", ''])
+        lines.extend(['**关联提交**', '', literal(link_descriptions(issue, index_by_sha)), ''])
         for label, key in [('证据强度', 'confidence'), ('代码位置', 'location'), ('触发条件', 'trigger'),
                            ('判断依据', 'evidence'), ('修复建议', 'fix'), ('复验步骤', 'verify')]:
             lines.extend([f"**{label}**　{prose(issue[key])}", ''])
@@ -56,8 +62,17 @@ def render(report):
     if report.get('limitations'):
         lines.extend([prose(report['limitations']), ''])
     lines.extend(['本报告基于静态审查，关联代码按关键词抽取。未执行编译或测试。', '',
-                  '## 版本与提交', '', literal(report['log']) or '无提交记录。', '',
-                  '## 变更文件', '', '以下为全部变更路径，包含未参与审查的非源码文件和排除项。', ''])
+                  '## 版本与提交', '', literal(report['log']) or '无提交记录。', ''])
+    if report.get('commits'):
+        lines.extend(['## 按提交人查看', '', '按 Git 作者归组。合并提交不重复计算分支文件，风险结论针对整批变更。', ''])
+        for group in grouped_commits(report['commits']):
+            lines.extend([f"### {prose(group[0]['author'])}（{len(group)} 条提交）", ''])
+            for commit in group:
+                lines.extend([f"**{prose(commit['subject'] or '无提交说明')}**", '',
+                              prose(commit_title(commit)), ''])
+                if commit.get('paths'):
+                    lines.extend([literal(changed_paths(commit)), ''])
+    lines.extend(['## 变更文件', '', '以下为全部变更路径，包含未参与审查的非源码文件和排除项。', ''])
     for repo, paths in report['files'].items():
         label = {'frontend.git': '前端', 'backend.git': '后端'}.get(repo, '仓库')
         lines.extend([f'### {label} · {prose(repo)}（{len(paths)} 个文件）', '',
