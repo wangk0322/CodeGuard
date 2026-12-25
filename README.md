@@ -6,6 +6,8 @@
 
 **AI-assisted regression reviews for remote Git branches on Windows**
 
+**[下载 Windows 版 / Download for Windows x64 (v1.4 · ZIP)](https://github.com/wangk0322/CodeGuard/releases/download/v1.4/CodeGuard-1.4-Windows-x64-EXE.zip)** · [发布说明 / Release notes](https://github.com/wangk0322/CodeGuard/releases/tag/v1.4)
+
 ## 简体中文
 
 后端把返回字段 `userName` 改成了 `name`，前端列表还在调用 `row.userName.trim()`。这次提交只改了 Java 文件，却可能让 Vue 页面在加载时出错。
@@ -24,9 +26,7 @@ CodeGuard 定时检查远程分支，把新增代码差异和相关调用片段�
 
 ### 安装与启动
 
-从源码运行需要 Windows、[Git for Windows](https://gitforwindows.org/) 和带 Tkinter 的 [Python](https://www.python.org/downloads/windows/)（推荐 3.11）。CodeGuard 本身只使用 Python 标准库，无需安装额外的 pip 包。
-
-选择下表中的**一种**命令行工具，按官方说明安装并登录。确保 CodeGuard 能从 Windows 的 `PATH` 找到对应命令。
+Windows x64 用户推荐直接使用 EXE，**无需安装 Python 或下载源码**。两种启动方式都需要安装 [Git for Windows](https://gitforwindows.org/)，并安装、登录下表中的**一种**命令行工具。请确保 Windows 的 `PATH` 中能找到 Git 和所选工具。
 
 | 审查工具 | CodeGuard 识别的命令 | 模型设置 |
 | --- | --- | --- |
@@ -34,7 +34,17 @@ CodeGuard 定时检查远程分支，把新增代码差异和相关调用片段�
 | [Cursor CLI](https://cursor.com/cli) | `cursor-agent` 或兼容的 `agent` | 沿用工具默认模型、刷新列表或手填模型 ID |
 | [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) | `agy` | 从预设列表选择，默认 Gemini Neon (Extra High) |
 
-在 PowerShell 中运行以下命令。
+#### 使用 EXE 启动（推荐）
+
+1. 下载 [CodeGuard-1.4-Windows-x64-EXE.zip](https://github.com/wangk0322/CodeGuard/releases/download/v1.4/CodeGuard-1.4-Windows-x64-EXE.zip)。从 [Releases 页面](https://github.com/wangk0322/CodeGuard/releases/tag/v1.4) 下载时，请在 **Assets** 中选择这个文件。`Source code (zip)` 只包含源码。
+2. 右键点击 ZIP，选择 **全部解压**。打开解压后的文件夹，双击 `CodeGuard-1.4.exe`。
+3. 首次启动时，在 **仓库与规则** 中选择已登录的审查工具，点击 **检查本机环境**。检查通过后，按下方步骤[配置仓库](#配置仓库)并[开始第一次审查](#第一次审查)。
+
+**从旧版升级**　先在旧版窗口点击 **退出**，再启动新版。点击窗口关闭按钮通常只会收起到托盘。同一 Windows 用户可以沿用原有配置和审查记录。如果启用了 **登录 Windows 后启动**，请在新版中点击一次 **保存设置**，更新启动路径。
+
+#### 从源码启动
+
+安装带 Tkinter 的 [Python](https://www.python.org/downloads/windows/)（推荐 3.11）。CodeGuard 只使用 Python 标准库，无需安装额外的 pip 包。在 PowerShell 中运行以下命令。
 
 ```powershell
 git clone https://github.com/wangk0322/CodeGuard.git
@@ -42,7 +52,7 @@ cd CodeGuard
 python -B .\CodeGuard.pyw
 ```
 
-也可以双击 `启动代码监控.cmd`，该脚本需要能找到 `pythonw.exe`。如果你已收到打包好的 EXE，可直接运行，无需安装 Python，仍需 Git 和所选 CLI。
+也可以双击 `启动代码监控.cmd`，该脚本需要能找到 `pythonw.exe`。
 
 ### 配置仓库
 
@@ -109,9 +119,7 @@ The desktop interface and review reports are in Chinese. The instructions below 
 
 ### Installation
 
-To run from source, install [Git for Windows](https://gitforwindows.org/) and [Python for Windows](https://www.python.org/downloads/windows/) with Tkinter. Python 3.11 is recommended. CodeGuard uses the Python standard library and requires no additional pip packages.
-
-Install and sign in to **one** of the following CLIs. Make sure the command is available on the Windows `PATH`.
+On Windows x64, the packaged EXE is the quickest way to start. **No Python installation or source checkout is required.** Both options require [Git for Windows](https://gitforwindows.org/). Install and sign in to **one** of the CLIs below. Make sure Git and the selected CLI are on your Windows `PATH`.
 
 | Provider | Commands recognized by CodeGuard | Model selection |
 | --- | --- | --- |
@@ -119,7 +127,17 @@ Install and sign in to **one** of the following CLIs. Make sure the command is a
 | [Cursor CLI](https://cursor.com/cli) | `cursor-agent` or a compatible `agent` | Use the CLI default, refresh the list, or enter a model ID |
 | [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) | `agy` | Choose a preset. The default is Gemini Neon (Extra High) |
 
-Run these commands in PowerShell.
+#### Run the EXE (recommended)
+
+1. Download [CodeGuard-1.4-Windows-x64-EXE.zip](https://github.com/wangk0322/CodeGuard/releases/download/v1.4/CodeGuard-1.4-Windows-x64-EXE.zip). On the [release page](https://github.com/wangk0322/CodeGuard/releases/tag/v1.4), choose that file under **Assets**. The `Source code (zip)` archive contains only the source files.
+2. Right-click the ZIP and choose **Extract All**. Open the extracted folder and double-click `CodeGuard-1.4.exe`.
+3. On first launch, open **仓库与规则** (Repositories and rules), select the CLI you signed in to, and click **检查本机环境** (Check environment). Once the check passes, [configure your repositories](#configuration) and [run your first review](#first-review).
+
+**Upgrading from an earlier version?** Click **退出** (Exit) in the old version before starting the new one. Closing the window usually hides it in the tray. The same Windows account keeps its settings and review history. If **登录 Windows 后启动** (Start at sign-in) is enabled, click **保存设置** (Save settings) in the new version to update the startup path.
+
+#### Run from source
+
+Install [Python for Windows](https://www.python.org/downloads/windows/) with Tkinter. Python 3.11 is recommended. CodeGuard uses the Python standard library and requires no additional pip packages. Run these commands in PowerShell.
 
 ```powershell
 git clone https://github.com/wangk0322/CodeGuard.git
@@ -127,7 +145,7 @@ cd CodeGuard
 python -B .\CodeGuard.pyw
 ```
 
-Alternatively, double-click `启动代码监控.cmd` if `pythonw.exe` is on your path. If you already have a packaged EXE, you can skip Python. Git and the selected CLI are still required.
+Alternatively, double-click `启动代码监控.cmd` if `pythonw.exe` is on your path.
 
 ### Configuration
 
